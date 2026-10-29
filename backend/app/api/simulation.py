@@ -1387,10 +1387,10 @@ def download_simulation_script(script_name: str):
     下载模拟运行脚本文件（通用脚本，位于 backend/scripts/）
     
     script_name可选值：
-        - run_twitter_simulation.py
-        - run_reddit_simulation.py
-        - run_parallel_simulation.py
+        - run_parallel_simulation.py（所有平台，单平台用 --twitter-only / --reddit-only）
         - action_logger.py
+        - run_twitter_simulation.py（已弃用：不写 actions.jsonl，进度无法跟踪）
+        - run_reddit_simulation.py（已弃用：不写 actions.jsonl，进度无法跟踪）
     """
     try:
         # 脚本位于 backend/scripts/ 目录

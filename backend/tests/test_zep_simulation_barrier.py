@@ -285,7 +285,7 @@ def test_monitor_start_failure_terminates_the_spawned_process(monkeypatch, tmp_p
         }),
         encoding="utf-8",
     )
-    (scripts_dir / "run_twitter_simulation.py").write_text("pass\n", encoding="utf-8")
+    (scripts_dir / "run_parallel_simulation.py").write_text("pass\n", encoding="utf-8")
 
     class Process:
         pid = 123
@@ -327,6 +327,171 @@ def test_monitor_start_failure_terminates_the_spawned_process(monkeypatch, tmp_p
         assert simulation_id not in SimulationRunner._processes
         assert simulation_id not in SimulationRunner._action_queues
         assert simulation_id not in SimulationRunner._stdout_files
+    finally:
+        SimulationRunner._run_states.pop(simulation_id, None)
+        SimulationRunner._processes.pop(simulation_id, None)
+        SimulationRunner._action_queues.pop(simulation_id, None)
+        SimulationRunner._stdout_files.pop(simulation_id, None)
+        SimulationRunner._stderr_files.pop(simulation_id, None)
+        SimulationRunner._graph_memory_enabled.pop(simulation_id, None)
+
+
+@pytest.mark.parametrize(
+    ("platform", "expected_flags"),
+    [("reddit", ["--reddit-only"]), ("twitter", ["--twitter-only"]), ("parallel", [])],
+)
+def test_every_platform_runs_the_action_logging_parallel_script(
+    monkeypatch, tmp_path, platform, expected_flags
+):
+    simulation_id = f"sim-script-{platform}"
+    sim_dir = tmp_path / "runs" / simulation_id
+    scripts_dir = tmp_path / "scripts"
+    sim_dir.mkdir(parents=True)
+    scripts_dir.mkdir()
+    (sim_dir / "simulation_config.json").write_text(
+        json.dumps({"time_config": {"total_simulation_hours": 1, "minutes_per_round": 60}}),
+        encoding="utf-8",
+    )
+    (scripts_dir / "run_parallel_simulation.py").write_text("pass\n", encoding="utf-8")
+
+    class Process:
+        pid = 123
+
+        def poll(self):
+            return None
+
+    class BrokenThread:
+        def __init__(self, **_kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("stop after spawn")
+
+    commands = []
+
+    def fake_popen(cmd, *_args, **_kwargs):
+        commands.append(cmd)
+        return Process()
+
+    monkeypatch.setattr(SimulationRunner, "RUN_STATE_DIR", str(tmp_path / "runs"))
+    monkeypatch.setattr(SimulationRunner, "SCRIPTS_DIR", str(scripts_dir))
+    monkeypatch.setattr(runner_module.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(runner_module.threading, "Thread", BrokenThread)
+    monkeypatch.setattr(
+        SimulationRunner,
+        "_terminate_process",
+        classmethod(lambda _cls, _process, _sim_id: None),
+    )
+    monkeypatch.setattr(
+        SimulationRunner,
+        "_sync_simulation_status",
+        classmethod(lambda _cls, *_args, **_kwargs: None),
+    )
+
+    try:
+        with pytest.raises(RuntimeError, match="stop after spawn"):
+            SimulationRunner.start_simulation(
+                simulation_id,
+                platform=platform,
+                enable_graph_memory_update=False,
+            )
+        [cmd] = commands
+        assert cmd[1].endswith("run_parallel_simulation.py")
+        assert cmd[2:4] == ["--config", str(sim_dir / "simulation_config.json")]
+        assert cmd[4:4 + len(expected_flags)] == expected_flags
+        assert [arg for arg in cmd if arg.endswith("-only")] == expected_flags
+    finally:
+        SimulationRunner._run_states.pop(simulation_id, None)
+        SimulationRunner._processes.pop(simulation_id, None)
+        SimulationRunner._action_queues.pop(simulation_id, None)
+        SimulationRunner._stdout_files.pop(simulation_id, None)
+        SimulationRunner._stderr_files.pop(simulation_id, None)
+        SimulationRunner._graph_memory_enabled.pop(simulation_id, None)
+
+
+def test_reddit_only_action_log_drives_round_and_completion(monkeypatch, tmp_path):
+    # Write the log with the real script-side logger so producer and monitor
+    # stay in sync on the actions.jsonl contract.
+    import importlib.util
+    from pathlib import Path
+
+    logger_path = Path(runner_module.__file__).parents[2] / "scripts" / "action_logger.py"
+    spec = importlib.util.spec_from_file_location("action_logger_under_test", logger_path)
+    action_logger = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(action_logger)
+
+    simulation_id = "sim-reddit-log"
+    sim_dir = tmp_path / simulation_id
+    reddit_logger = action_logger.PlatformActionLogger("reddit", str(sim_dir))
+    reddit_logger.log_round_start(1, 0)
+    reddit_logger.log_action(1, 3, "Lena Huber", "CREATE_POST", {"content": "hi"})
+    reddit_logger.log_round_end(1, 1, 1)
+    reddit_logger.log_round_start(2, 1)
+    reddit_logger.log_round_end(2, 0, 2)
+    reddit_logger.log_simulation_end(2, 1)
+
+    monkeypatch.setattr(SimulationRunner, "RUN_STATE_DIR", str(tmp_path))
+    state = SimulationRunState(simulation_id=simulation_id, runner_status=RunnerStatus.RUNNING)
+
+    SimulationRunner._read_action_log(
+        str(sim_dir / "reddit" / "actions.jsonl"), 0, state, "reddit"
+    )
+
+    assert state.current_round == 2
+    assert state.reddit_current_round == 2
+    assert state.reddit_simulated_hours == 2
+    assert state.reddit_actions_count == 1
+    assert state.reddit_completed is True
+    assert SimulationRunner._check_all_platforms_completed(state) is True
+
+
+def test_start_removes_stale_action_logs(monkeypatch, tmp_path):
+    simulation_id = "sim-stale-logs"
+    sim_dir = tmp_path / "runs" / simulation_id
+    scripts_dir = tmp_path / "scripts"
+    (sim_dir / "twitter").mkdir(parents=True)
+    scripts_dir.mkdir()
+    (sim_dir / "twitter" / "actions.jsonl").write_text('{"event_type": "simulation_end"}\n', encoding="utf-8")
+    (sim_dir / "simulation_config.json").write_text(
+        json.dumps({"time_config": {"total_simulation_hours": 1, "minutes_per_round": 60}}),
+        encoding="utf-8",
+    )
+    (scripts_dir / "run_parallel_simulation.py").write_text("pass\n", encoding="utf-8")
+
+    class Process:
+        pid = 123
+
+        def poll(self):
+            return None
+
+    class BrokenThread:
+        def __init__(self, **_kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("stop after spawn")
+
+    monkeypatch.setattr(SimulationRunner, "RUN_STATE_DIR", str(tmp_path / "runs"))
+    monkeypatch.setattr(SimulationRunner, "SCRIPTS_DIR", str(scripts_dir))
+    monkeypatch.setattr(runner_module.subprocess, "Popen", lambda *_args, **_kwargs: Process())
+    monkeypatch.setattr(runner_module.threading, "Thread", BrokenThread)
+    monkeypatch.setattr(
+        SimulationRunner,
+        "_terminate_process",
+        classmethod(lambda _cls, _process, _sim_id: None),
+    )
+    monkeypatch.setattr(
+        SimulationRunner,
+        "_sync_simulation_status",
+        classmethod(lambda _cls, *_args, **_kwargs: None),
+    )
+
+    try:
+        with pytest.raises(RuntimeError, match="stop after spawn"):
+            SimulationRunner.start_simulation(
+                simulation_id, platform="reddit", enable_graph_memory_update=False
+            )
+        assert not (sim_dir / "twitter" / "actions.jsonl").exists()
     finally:
         SimulationRunner._run_states.pop(simulation_id, None)
         SimulationRunner._processes.pop(simulation_id, None)

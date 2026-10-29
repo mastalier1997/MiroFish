@@ -463,14 +463,17 @@ class SimulationRunner:
             cls._graph_memory_enabled[simulation_id] = False
         
         # 确定运行哪个脚本（脚本位于 backend/scripts/ 目录）
+        # Single-platform runs also use the parallel script (with --*-only): only it
+        # writes <platform>/actions.jsonl, which round/progress/completion tracking reads.
+        script_name = "run_parallel_simulation.py"
+        platform_args = []
         if platform == "twitter":
-            script_name = "run_twitter_simulation.py"
+            platform_args = ["--twitter-only"]
             state.twitter_running = True
         elif platform == "reddit":
-            script_name = "run_reddit_simulation.py"
+            platform_args = ["--reddit-only"]
             state.reddit_running = True
         else:
-            script_name = "run_parallel_simulation.py"
             state.twitter_running = True
             state.reddit_running = True
         
@@ -499,6 +502,14 @@ class SimulationRunner:
                 )
             raise ValueError(state.error)
         
+        # Remove action logs from earlier runs: platform enablement and completion are
+        # inferred from which <platform>/actions.jsonl files exist, so a stale file from
+        # a previous dual-platform run would block completion of a single-platform run.
+        for stale_platform in ("twitter", "reddit"):
+            stale_log = os.path.join(sim_dir, stale_platform, "actions.jsonl")
+            if os.path.exists(stale_log):
+                os.remove(stale_log)
+
         # 创建动作队列
         action_queue = Queue()
         cls._action_queues[simulation_id] = action_queue
@@ -518,6 +529,7 @@ class SimulationRunner:
                 sys.executable,  # Python解释器
                 script_path,
                 "--config", config_path,  # 使用完整配置文件路径
+                *platform_args,
             ]
             
             # 如果指定了最大轮数，添加到命令行参数

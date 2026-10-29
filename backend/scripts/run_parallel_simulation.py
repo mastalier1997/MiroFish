@@ -1247,7 +1247,9 @@ async def run_twitter_simulation(
         if not active_agents:
             # 没有活跃agent时也记录round结束（actions_count=0）
             if action_logger:
-                action_logger.log_round_end(round_num + 1, 0)
+                action_logger.log_round_end(
+                    round_num + 1, 0, (simulated_minutes + minutes_per_round) // 60
+                )
             continue
         
         actions = {agent: LLMAction() for _, agent in active_agents}
@@ -1272,7 +1274,9 @@ async def run_twitter_simulation(
                 round_action_count += 1
         
         if action_logger:
-            action_logger.log_round_end(round_num + 1, round_action_count)
+            action_logger.log_round_end(
+                round_num + 1, round_action_count, (simulated_minutes + minutes_per_round) // 60
+            )
         
         if (round_num + 1) % 20 == 0:
             progress = (round_num + 1) / total_rounds * 100
@@ -1446,7 +1450,9 @@ async def run_reddit_simulation(
         if not active_agents:
             # 没有活跃agent时也记录round结束（actions_count=0）
             if action_logger:
-                action_logger.log_round_end(round_num + 1, 0)
+                action_logger.log_round_end(
+                    round_num + 1, 0, (simulated_minutes + minutes_per_round) // 60
+                )
             continue
         
         actions = {agent: LLMAction() for _, agent in active_agents}
@@ -1471,7 +1477,9 @@ async def run_reddit_simulation(
                 round_action_count += 1
         
         if action_logger:
-            action_logger.log_round_end(round_num + 1, round_action_count)
+            action_logger.log_round_end(
+                round_num + 1, round_action_count, (simulated_minutes + minutes_per_round) // 60
+            )
         
         if (round_num + 1) % 20 == 0:
             progress = (round_num + 1) / total_rounds * 100
