@@ -273,7 +273,8 @@ def _check_simulation_prepared(simulation_id: str) -> tuple:
     
     检查条件：
     1. state.json 存在且 status 为 "ready"
-    2. 必要文件存在：reddit_profiles.json, twitter_profiles.csv, simulation_config.json
+    2. 必要文件存在：simulation_config.json，以及已启用平台的 profile 文件
+       （enable_reddit → reddit_profiles.json，enable_twitter → twitter_profiles.csv）
     
     注意：运行脚本(run_*.py)保留在 backend/scripts/ 目录，不再复制到模拟目录
     
@@ -284,21 +285,32 @@ def _check_simulation_prepared(simulation_id: str) -> tuple:
         (is_prepared: bool, info: dict)
     """
     import os
+    import json
     from ..config import Config
-    
+
     simulation_dir = os.path.join(Config.OASIS_SIMULATION_DATA_DIR, simulation_id)
-    
+
     # 检查目录是否存在
     if not os.path.exists(simulation_dir):
         return False, {"reason": "模拟目录不存在"}
-    
+
+    # Load state.json once; it decides which platform profile files are required
+    state_file = os.path.join(simulation_dir, "state.json")
+    try:
+        with open(state_file, 'r', encoding='utf-8') as f:
+            state_data = json.load(f)
+    except (OSError, ValueError):
+        state_data = None
+    flags = state_data if isinstance(state_data, dict) else {}
+    enable_reddit = flags.get("enable_reddit", True)
+    enable_twitter = flags.get("enable_twitter", True)
+
     # 必要文件列表（不包括脚本，脚本位于 backend/scripts/）
-    required_files = [
-        "state.json",
-        "simulation_config.json",
-        "reddit_profiles.json",
-        "twitter_profiles.csv"
-    ]
+    required_files = ["state.json", "simulation_config.json"]
+    if enable_reddit:
+        required_files.append("reddit_profiles.json")
+    if enable_twitter:
+        required_files.append("twitter_profiles.csv")
     
     # 检查文件是否存在
     existing_files = []
@@ -318,12 +330,10 @@ def _check_simulation_prepared(simulation_id: str) -> tuple:
         }
     
     # 检查state.json中的状态
-    state_file = os.path.join(simulation_dir, "state.json")
     try:
-        import json
-        with open(state_file, 'r', encoding='utf-8') as f:
-            state_data = json.load(f)
-        
+        if not isinstance(state_data, dict):
+            raise ValueError("state.json 不是有效的 JSON 对象")
+
         status = state_data.get("status", "")
         config_generated = state_data.get("config_generated", False)
         
@@ -341,14 +351,15 @@ def _check_simulation_prepared(simulation_id: str) -> tuple:
         prepared_statuses = ["ready", "preparing", "running", "completed", "stopped", "failed"]
         if status in prepared_statuses and config_generated:
             # 获取文件统计信息
-            profiles_file = os.path.join(simulation_dir, "reddit_profiles.json")
-            config_file = os.path.join(simulation_dir, "simulation_config.json")
-            
             profiles_count = 0
-            if os.path.exists(profiles_file):
-                with open(profiles_file, 'r', encoding='utf-8') as f:
+            if enable_reddit:
+                with open(os.path.join(simulation_dir, "reddit_profiles.json"), 'r', encoding='utf-8') as f:
                     profiles_data = json.load(f)
                     profiles_count = len(profiles_data) if isinstance(profiles_data, list) else 0
+            elif enable_twitter:
+                import csv
+                with open(os.path.join(simulation_dir, "twitter_profiles.csv"), 'r', encoding='utf-8', newline='') as f:
+                    profiles_count = sum(1 for _ in csv.DictReader(f))
             
             # 如果状态是preparing但文件已完成，自动更新状态为ready
             if status == "preparing":
